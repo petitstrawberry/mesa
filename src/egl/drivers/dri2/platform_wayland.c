@@ -3044,7 +3044,16 @@ dri2_initialize_wayland_swrast(_EGLDisplay *disp)
                           dri2_dpy->formats.num_formats))
       goto cleanup;
 
-   if (disp->Options.Zink) {
+   /* As on X11, an explicitly selected Kopper path can leave all native
+    * buffer sharing to Vulkan WSI.  This supports non-DRM Vulkan drivers
+    * (for example Scarlet SGFX), without pretending to implement dma-buf.
+    * Keep the existing DRM selection behavior unless the user opts in.
+    */
+   const bool kopper_without_drm = disp->Options.Zink &&
+      !debug_get_bool_option("LIBGL_KOPPER_DISABLE", false) &&
+      debug_get_bool_option("LIBGL_KOPPER_DRI2", false);
+
+   if (disp->Options.Zink && !kopper_without_drm) {
       if (!dri2_initialize_wayland_drm_extensions(dri2_dpy) && !disp->Options.ForceSoftware)
          goto cleanup;
 
@@ -3081,7 +3090,11 @@ dri2_initialize_wayland_swrast(_EGLDisplay *disp)
    if (!dri2_create_screen(disp))
       goto cleanup;
 
-   if (!dri2_setup_device(disp, disp->Options.ForceSoftware)) {
+   /* The generic EGLDevice is only a loader bookkeeping object in this
+    * mode. Kopper still selects its Vulkan physical device independently;
+    * no CPU rendering or CPU image transport is enabled here.
+    */
+   if (!dri2_setup_device(disp, disp->Options.ForceSoftware || kopper_without_drm)) {
       _eglError(EGL_NOT_INITIALIZED, "DRI2: failed to setup EGLDevice");
       goto cleanup;
    }
