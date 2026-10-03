@@ -2894,6 +2894,7 @@ static const struct dri2_egl_display_vtbl dri2_wl_kopper_display_vtbl = {
    .create_window_surface = dri2_wl_create_window_surface,
    .create_pixmap_surface = dri2_wl_create_pixmap_surface,
    .destroy_surface = dri2_wl_destroy_surface,
+   .swap_interval = dri2_wl_swap_interval,
    .create_image = dri2_create_image_khr,
    .swap_buffers = dri2_wl_kopper_swap_buffers,
    .swap_buffers_with_damage = dri2_wl_kopper_swap_buffers_with_damage,
@@ -2943,6 +2944,7 @@ kopperSetSurfaceCreateInfo(void *_draw, struct kopper_loader_info *out)
     * queues and proxy wrappers.
     */
    wlsci->surface = get_wl_surface(dri2_surf->base.NativeSurface);
+   out->initial_swap_interval = dri2_surf->base.SwapInterval;
    out->present_opaque = dri2_surf->base.PresentOpaque;
    /* convert to vulkan constants */
    switch (dri2_surf->base.CompressionRate) {

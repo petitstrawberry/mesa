@@ -41,8 +41,12 @@ zink_kopper_set_present_mode_for_interval(struct kopper_displaytarget *cdt, int 
    if (interval == 0) {
       if (cdt->present_modes & BITFIELD_BIT(VK_PRESENT_MODE_IMMEDIATE_KHR))
          cdt->present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
-      else
+      else if (cdt->present_modes & BITFIELD_BIT(VK_PRESENT_MODE_MAILBOX_KHR))
          cdt->present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+      else
+         /* Vulkan only guarantees FIFO. Do not request an unadvertised
+          * optional mode from a FIFO-only WSI implementation. */
+         cdt->present_mode = VK_PRESENT_MODE_FIFO_KHR;
    } else if (interval > 0) {
       cdt->present_mode = VK_PRESENT_MODE_FIFO_KHR;
    }
