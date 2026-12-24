@@ -2894,6 +2894,7 @@ static const struct dri2_egl_display_vtbl dri2_wl_kopper_display_vtbl = {
    .create_window_surface = dri2_wl_create_window_surface,
    .create_pixmap_surface = dri2_wl_create_pixmap_surface,
    .destroy_surface = dri2_wl_destroy_surface,
+   .swap_interval = dri2_wl_swap_interval,
    .create_image = dri2_create_image_khr,
    .swap_buffers = dri2_wl_kopper_swap_buffers,
    .swap_buffers_with_damage = dri2_wl_kopper_swap_buffers_with_damage,
@@ -2943,6 +2944,7 @@ kopperSetSurfaceCreateInfo(void *_draw, struct kopper_loader_info *out)
     * queues and proxy wrappers.
     */
    wlsci->surface = get_wl_surface(dri2_surf->base.NativeSurface);
+   out->initial_swap_interval = dri2_surf->base.SwapInterval;
    out->present_opaque = dri2_surf->base.PresentOpaque;
    /* convert to vulkan constants */
    switch (dri2_surf->base.CompressionRate) {
@@ -3042,7 +3044,16 @@ dri2_initialize_wayland_swrast(_EGLDisplay *disp)
                           dri2_dpy->formats.num_formats))
       goto cleanup;
 
-   if (disp->Options.Zink) {
+   /* As on X11, an explicitly selected Kopper path can leave all native
+    * buffer sharing to Vulkan WSI.  This supports non-DRM Vulkan drivers
+    * (for example Scarlet SGFX), without pretending to implement dma-buf.
+    * Keep the existing DRM selection behavior unless the user opts in.
+    */
+   const bool kopper_without_drm = disp->Options.Zink &&
+      !debug_get_bool_option("LIBGL_KOPPER_DISABLE", false) &&
+      debug_get_bool_option("LIBGL_KOPPER_DRI2", false);
+
+   if (disp->Options.Zink && !kopper_without_drm) {
       if (!dri2_initialize_wayland_drm_extensions(dri2_dpy) && !disp->Options.ForceSoftware)
          goto cleanup;
 
@@ -3079,7 +3090,11 @@ dri2_initialize_wayland_swrast(_EGLDisplay *disp)
    if (!dri2_create_screen(disp))
       goto cleanup;
 
-   if (!dri2_setup_device(disp, disp->Options.ForceSoftware)) {
+   /* The generic EGLDevice is only a loader bookkeeping object in this
+    * mode. Kopper still selects its Vulkan physical device independently;
+    * no CPU rendering or CPU image transport is enabled here.
+    */
+   if (!dri2_setup_device(disp, disp->Options.ForceSoftware || kopper_without_drm)) {
       _eglError(EGL_NOT_INITIALIZED, "DRI2: failed to setup EGLDevice");
       goto cleanup;
    }

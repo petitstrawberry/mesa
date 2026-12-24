@@ -191,6 +191,20 @@ zink_init_grid_functions(struct zink_context *ctx);
 struct zink_context *
 zink_tc_context_unwrap(struct pipe_context *pctx);
 
+/* Queue a barrier for the next draw or dispatch.
+ *
+ * The queue owns a reference to its resources. Bind counts are shared by every
+ * context, so this context can queue a resource which only another one has
+ * bound. When that context drops the last bind it can only clean up its own
+ * queue, and the resource may be destroyed right after.
+ */
+bool
+zink_queue_barrier(struct zink_context *ctx, bool is_compute, struct zink_resource *res);
+void
+zink_unqueue_barrier(struct zink_context *ctx, bool is_compute, struct zink_resource *res);
+/* drop queued barriers whose resource is not bound anywhere, or all of them */
+void
+zink_prune_barriers(struct zink_context *ctx, bool all);
 void
 zink_update_barriers(struct zink_context *ctx, bool is_compute,
                      struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count);

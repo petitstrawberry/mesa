@@ -41,8 +41,12 @@ zink_kopper_set_present_mode_for_interval(struct kopper_displaytarget *cdt, int 
    if (interval == 0) {
       if (cdt->present_modes & BITFIELD_BIT(VK_PRESENT_MODE_IMMEDIATE_KHR))
          cdt->present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
-      else
+      else if (cdt->present_modes & BITFIELD_BIT(VK_PRESENT_MODE_MAILBOX_KHR))
          cdt->present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+      else
+         /* Vulkan only guarantees FIFO. Do not request an unadvertised
+          * optional mode from a FIFO-only WSI implementation. */
+         cdt->present_mode = VK_PRESENT_MODE_FIFO_KHR;
    } else if (interval > 0) {
       cdt->present_mode = VK_PRESENT_MODE_FIFO_KHR;
    }
@@ -150,9 +154,12 @@ destroy_swapchain(struct zink_screen *screen, struct kopper_swapchain *cswap)
       return;
    util_queue_fence_destroy(&cswap->present_fence);
    for (unsigned i = 0; i < cswap->num_images; i++) {
-      simple_mtx_lock(&screen->semaphores_lock);
-      util_dynarray_append(&screen->semaphores, VkSemaphore, cswap->images[i].acquire);
-      simple_mtx_unlock(&screen->semaphores_lock);
+      /* An acquire semaphore that is still here was signaled by
+       * vkAcquireNextImageKHR and nothing has waited on it, so it must not be
+       * recycled: the next user would signal it again.
+       */
+      if (cswap->images[i].acquire)
+         VKSCR(DestroySemaphore)(screen->dev, cswap->images[i].acquire, NULL);
       pipe_resource_reference(&cswap->images[i].readback, NULL);
    }
    free(cswap->images);
