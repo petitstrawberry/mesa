@@ -792,6 +792,8 @@ zink_end_batch(struct zink_context *ctx)
    if (!ctx->queries_disabled)
       zink_suspend_queries(ctx);
 
+   /* a context that never draws would keep these resources alive */
+   zink_prune_barriers(ctx, false);
 
    struct zink_screen *screen = zink_screen(ctx->base.screen);
    if (ctx->tc && !ctx->track_renderpasses)
@@ -890,7 +892,7 @@ zink_end_batch(struct zink_context *ctx)
        */
       for (unsigned i = 0; i < ARRAY_SIZE(ctx->need_barriers); i++) {
          if (res->bind_count[i])
-            _mesa_set_add(ctx->need_barriers[i], res);
+            zink_queue_barrier(ctx, i, res);
       }
 
       for (; res; res = zink_resource(res->base.b.next)) {

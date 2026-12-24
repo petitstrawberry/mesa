@@ -149,6 +149,7 @@ zink_context_destroy(struct pipe_context *pctx)
       pipe_surface_release(&ctx->base, &ctx->fb_state.cbufs[i]);
    pipe_surface_release(&ctx->base, &ctx->fb_state.zsbuf);
 
+   zink_prune_barriers(ctx, true);
    pipe_resource_reference(&ctx->dummy_vertex_buffer, NULL);
    pipe_resource_reference(&ctx->dummy_xfb_buffer, NULL);
 
@@ -1329,7 +1330,7 @@ update_res_bind_count(struct zink_context *ctx, struct zink_resource *res, bool 
    if (decrement) {
       assert(res->bind_count[is_compute]);
       if (!--res->bind_count[is_compute])
-         _mesa_set_remove_key(ctx->need_barriers[is_compute], res);
+         zink_unqueue_barrier(ctx, is_compute, res);
       check_resource_for_batch_ref(ctx, res);
    } else
       res->bind_count[is_compute]++;
@@ -1791,15 +1792,15 @@ check_for_layout_update(struct zink_context *ctx, struct zink_resource *res, boo
    bool ret = false;
    if (!is_compute && res->fb_binds && !(ctx->feedback_loops & res->fb_binds)) {
       /* always double check feedback loops */
-      ret = !!_mesa_set_add(ctx->need_barriers[0], res);
+      ret = zink_queue_barrier(ctx, 0, res);
    } else if (res->queue != zink_screen(ctx->base.screen)->gfx_queue && res->queue != VK_QUEUE_FAMILY_IGNORED) {
       /* Check if we need a queue family transfer */
-      ret = !!_mesa_set_add(ctx->need_barriers[0], res);
+      ret = zink_queue_barrier(ctx, 0, res);
    } else {
       if (res->bind_count[is_compute] && layout && res->layout != layout)
-         ret = !!_mesa_set_add(ctx->need_barriers[is_compute], res);
+         ret = zink_queue_barrier(ctx, is_compute, res);
       if (res->bind_count[!is_compute] && other_layout && (layout != other_layout || res->layout != other_layout))
-         ret = !!_mesa_set_add(ctx->need_barriers[!is_compute], res);
+         ret = zink_queue_barrier(ctx, !is_compute, res);
    }
    return ret;
 }
@@ -3630,7 +3631,7 @@ unbind_fb_surface(struct zink_context *ctx, struct pipe_surface *surf, unsigned 
    }
    res->fb_bind_count--;
    if (!res->fb_bind_count && !res->bind_count[0])
-      _mesa_set_remove_key(ctx->need_barriers[0], res);
+      zink_unqueue_barrier(ctx, 0, res);
    unsigned feedback_loops = ctx->feedback_loops;
    if (ctx->feedback_loops & BITFIELD_BIT(idx)) {
       ctx->dynamic_fb.attachments[idx].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -3662,7 +3663,7 @@ unbind_fb_surface(struct zink_context *ctx, struct pipe_surface *surf, unsigned 
       if (res->sampler_bind_count[0]) {
          update_res_sampler_layouts(ctx, res);
          if (res->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && !ctx->blitting)
-            _mesa_set_add(ctx->need_barriers[0], res);
+            zink_queue_barrier(ctx, 0, res);
       }
    }
 }
@@ -5042,7 +5043,7 @@ rebind_image(struct zink_context *ctx, struct zink_resource *res)
          if (zink_resource(ctx->image_views[i][j].base.resource) == res) {
             ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_IMAGE, j, 1);
             update_descriptor_state_image(ctx, i, j, res);
-            _mesa_set_add(ctx->need_barriers[i == MESA_SHADER_COMPUTE], res);
+            zink_queue_barrier(ctx, i == MESA_SHADER_COMPUTE, res);
          }
       }
    }
@@ -5121,7 +5122,7 @@ zink_rebind_all_images(struct zink_context *ctx)
             image_view->surface = create_image_surface(ctx, &image_view->base, i == MESA_SHADER_COMPUTE);
             ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_IMAGE, j, 1);
             update_descriptor_state_image(ctx, i, j, res);
-            _mesa_set_add(ctx->need_barriers[i == MESA_SHADER_COMPUTE], res);
+            zink_queue_barrier(ctx, i == MESA_SHADER_COMPUTE, res);
          }
       }
    }
@@ -5725,6 +5726,47 @@ add_implicit_feedback_loop(struct zink_context *ctx, struct zink_resource *res)
    return true;
 }
 
+bool
+zink_queue_barrier(struct zink_context *ctx, bool is_compute, struct zink_resource *res)
+{
+   bool found = false;
+   _mesa_set_search_or_add(ctx->need_barriers[is_compute], res, &found);
+   if (!found)
+      pipe_reference(NULL, &res->base.b.reference);
+   return true;
+}
+
+static void
+remove_queued_barrier(struct set *barriers, struct set_entry *he)
+{
+   struct pipe_resource *pres = &((struct zink_resource *)he->key)->base.b;
+   _mesa_set_remove(barriers, he);
+   pipe_resource_reference(&pres, NULL);
+}
+
+void
+zink_unqueue_barrier(struct zink_context *ctx, bool is_compute, struct zink_resource *res)
+{
+   struct set_entry *he = _mesa_set_search(ctx->need_barriers[is_compute], res);
+   if (he)
+      remove_queued_barrier(ctx->need_barriers[is_compute], he);
+}
+
+void
+zink_prune_barriers(struct zink_context *ctx, bool all)
+{
+   for (unsigned i = 0; i < ARRAY_SIZE(ctx->need_barriers); i++) {
+      /* context creation failed early */
+      if (!ctx->need_barriers[i])
+         continue;
+      set_foreach(ctx->need_barriers[i], he) {
+         const struct zink_resource *res = he->key;
+         if (all || !res->bind_count[i])
+            remove_queued_barrier(ctx->need_barriers[i], he);
+      }
+   }
+}
+
 void
 zink_update_barriers(struct zink_context *ctx, bool is_compute,
                      struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count)
@@ -5761,9 +5803,9 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
           * image write binds and image read binds
           */
          if (res->write_bind_count[is_compute] && res->bind_count[is_compute] > 1)
-            _mesa_set_add_pre_hashed(ctx->need_barriers[is_compute], he->hash, res);
+            zink_queue_barrier(ctx, is_compute, res);
       }
-      _mesa_set_remove(need_barriers, he);
+      remove_queued_barrier(need_barriers, he);
       if (!need_barriers->entries)
          break;
    }
