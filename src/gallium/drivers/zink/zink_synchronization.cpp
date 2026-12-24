@@ -238,11 +238,11 @@ resource_check_defer_buffer_barrier(struct zink_context *ctx, struct zink_resour
       if ((res->vbo_bind_mask && !(pipeline & VK_PIPELINE_STAGE_VERTEX_INPUT_BIT)) ||
           (util_bitcount(res->vbo_bind_mask) != res->bind_count[0] && !is_shader_pipline_stage(pipeline)))
          /* gfx rebind */
-         _mesa_set_add(ctx->need_barriers[0], res);
+         zink_queue_barrier(ctx, 0, res);
    }
    if (res->bind_count[1] && !(pipeline & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT))
       /* compute rebind */
-      _mesa_set_add(ctx->need_barriers[1], res);
+      zink_queue_barrier(ctx, 1, res);
 }
 
 static inline bool
@@ -317,10 +317,10 @@ resource_check_defer_image_barrier(struct zink_context *ctx, struct zink_resourc
    }
    /* queue a layout change if a layout change will be needed */
    if (res->bind_count[!is_compute])
-      _mesa_set_add(ctx->need_barriers[!is_compute], res);
+      zink_queue_barrier(ctx, !is_compute, res);
    /* also queue a layout change if this is a non-shader layout */
    if (res->bind_count[is_compute] && !is_shader)
-      _mesa_set_add(ctx->need_barriers[is_compute], res);
+      zink_queue_barrier(ctx, is_compute, res);
 }
 
 enum barrier_type {
